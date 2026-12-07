@@ -729,9 +729,14 @@ def main():
     window_width = 1200
     window_height = 800
 
-    # 不传 x/y：交给 pywebview 使用 WinForms 的 CenterScreen 原生居中。
-    # 切勿自行计算坐标传入——pywebview 会把 x/y 当作逻辑像素再乘一次 DPI 缩放，
-    # 在 125%/150% 缩放的屏幕上会导致窗口偏移甚至溢出屏幕下沿。
+    # 居中必须显式指定屏幕，不能用下面两种写法：
+    # 1. 自算 x/y —— pywebview 会把它们当作逻辑像素再乘一次 DPI 缩放；
+    # 2. 留空交给 StartPosition.CenterScreen —— 句柄在 winforms.py:204 已被创建，
+    #    229 行再赋 StartPosition 不会生效，窗口会落到 WinForms 级联默认位置。
+    # 传 screen 会走 pywebview 自己的逻辑像素换算分支（winforms.py:221-227）。
+    screens = getattr(webview, 'screens', None) or []
+    placement = {'screen': screens[0]} if screens else {}
+
     window = webview.create_window(
         'ICO 生成器',
         html_path,
@@ -740,7 +745,8 @@ def main():
         height=window_height,
         resizable=False,
         frameless=True,
-        easy_drag=False
+        easy_drag=False,
+        **placement,
     )
     api.set_window(window)
 
