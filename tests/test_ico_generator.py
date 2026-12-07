@@ -167,6 +167,17 @@ class TestIcoGenerator(unittest.TestCase):
         self.api.clear_images()
         self.assertFalse(os.path.exists(second_path))
 
+    def test_github_pages_root_and_web_sync(self):
+        """验证根目录 GitHub Pages 静态部署文件与 web/ 目录保持一致"""
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for filename in ('index.html', 'app.js', 'style.css'):
+            root_file = os.path.join(repo_root, filename)
+            web_file = os.path.join(repo_root, 'web', filename)
+            self.assertTrue(os.path.isfile(root_file), f'缺少根目录 GitHub Pages 文件: {filename}')
+            self.assertTrue(os.path.isfile(web_file), f'缺少 web/ 目录文件: {filename}')
+            with open(root_file, 'r', encoding='utf-8') as f1, open(web_file, 'r', encoding='utf-8') as f2:
+                self.assertEqual(f1.read(), f2.read(), f'根目录 {filename} 与 web/{filename} 内容不一致')
+
 
 if __name__ == '__main__':
     unittest.main()

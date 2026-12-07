@@ -13,7 +13,7 @@ python -m PyInstaller --clean icon_generator.spec     # build EXE / macOS .app
 ## Architecture
 
 - **Entrypoint**: `main.py` launches a `pywebview` frameless window loading `web/index.html`.
-- **Frontend**: `web/` directory (`web/index.html`, `web/style.css`, `web/app.js`) is the single canonical source.
+- **Frontend**: `web/` directory (`web/index.html`, `web/style.css`, `web/app.js`) is used by `pywebview`/PyInstaller, and the root copies (`index.html`, `style.css`, `app.js`) serve the GitHub Pages online demo (`https://mufeesama.github.io/ico-generator/`). Keep both sets identical (enforced by unit tests).
 - **Dual-mode**:
   - **Desktop (`pywebview`)**: Uses Python `Api` class methods (`select_images`, `select_folder`, `add_base64_images`, `generate_ico`, `generate_icns`, `save_ico`, `package_zip`, `save_ico_from_base64`, `save_zip_from_base64`) backed by Pillow `Image.Resampling.LANCZOS`.
   - **Standalone Browser**: Automatically falls back to HTML5 `<input type="file">`, Canvas high-quality scaling, client-side ICO/ICNS binary builders, and `Blob` downloads.
