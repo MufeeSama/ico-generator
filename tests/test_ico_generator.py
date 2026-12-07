@@ -169,6 +169,34 @@ class TestIcoGenerator(unittest.TestCase):
         self.api.clear_images()
         self.assertFalse(os.path.exists(second_path))
 
+    def test_window_uses_native_centering(self):
+        """窗口定位必须交给 pywebview 原生居中：显式传 x/y 会被再乘一次 DPI 缩放"""
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo_root, 'main.py'), 'r', encoding='utf-8') as f:
+            src = f.read()
+
+        self.assertNotIn(
+            'get_center_position', src,
+            '不应恢复自算居中函数：pywebview 会把 x/y 当作逻辑像素再乘 DPI 缩放，导致窗口偏移',
+        )
+
+        create_call = None
+        for node in ast.walk(ast.parse(src)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'create_window'
+            ):
+                create_call = node
+        self.assertIsNotNone(create_call, 'main.py 中未找到 webview.create_window 调用')
+
+        keywords = {kw.arg for kw in create_call.keywords}
+        for axis in ('x', 'y'):
+            self.assertNotIn(
+                axis, keywords,
+                f'create_window 不应显式传 {axis}：会与 pywebview 内部的 DPI 缩放重复叠加',
+            )
+
     def test_version_strings_consistent(self):
         """验证 index.html 各处版本号唯一，且与 README 标题版本号一致（防升版漏改）"""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

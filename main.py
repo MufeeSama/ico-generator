@@ -713,50 +713,6 @@ class Api:
             return {'success': False, 'message': f'生成失败: {str(e)}'}
 
 
-def get_center_position(width, height):
-    """计算窗口居中位置（跨平台，兼容 Windows High-DPI 缩放）"""
-    system = platform.system()
-    try:
-        if system == 'Windows':
-            import ctypes
-            try:
-                ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            except Exception:
-                try:
-                    ctypes.windll.user32.SetProcessDPIAware()
-                except Exception:
-                    pass
-            user32 = ctypes.windll.user32
-            screen_width = user32.GetSystemMetrics(0)
-            screen_height = user32.GetSystemMetrics(1)
-        elif system == 'Darwin':
-            try:
-                from AppKit import NSScreen
-                frame = NSScreen.mainScreen().frame()
-                screen_width = int(frame.size.width)
-                screen_height = int(frame.size.height)
-            except ImportError:
-                import tkinter as tk
-                root = tk.Tk()
-                root.withdraw()
-                screen_width = root.winfo_screenwidth()
-                screen_height = root.winfo_screenheight()
-                root.destroy()
-        else:
-            import tkinter as tk
-            root = tk.Tk()
-            root.withdraw()
-            screen_width = root.winfo_screenwidth()
-            screen_height = root.winfo_screenheight()
-            root.destroy()
-
-        x = max(0, (screen_width - width) // 2)
-        y = max(0, (screen_height - height) // 2)
-        return x, y
-    except Exception:
-        return 100, 100
-
-
 def main():
     if webview is None:
         raise RuntimeError('未安装 pywebview，请先运行: pip install -r requirements.txt')
@@ -772,16 +728,16 @@ def main():
 
     window_width = 1200
     window_height = 800
-    x, y = get_center_position(window_width, window_height)
 
+    # 不传 x/y：交给 pywebview 使用 WinForms 的 CenterScreen 原生居中。
+    # 切勿自行计算坐标传入——pywebview 会把 x/y 当作逻辑像素再乘一次 DPI 缩放，
+    # 在 125%/150% 缩放的屏幕上会导致窗口偏移甚至溢出屏幕下沿。
     window = webview.create_window(
         'ICO 生成器',
         html_path,
         js_api=api,
         width=window_width,
         height=window_height,
-        x=x,
-        y=y,
         resizable=False,
         frameless=True,
         easy_drag=False
