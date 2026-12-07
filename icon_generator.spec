@@ -118,6 +118,11 @@ else:
         'PySide2',
     ]
 
+# Pillow 插件裁剪（全平台）：
+# - PIL._avif 占用约 4.3 MB，而应用支持的输入格式白名单中不含 AVIF
+# - PIL._imagingtk 是 Tk 桥接，而 tkinter 已被排除
+excludes += ['PIL._avif', 'PIL._imagingtk']
+
 a = Analysis(
     ['main.py'],
     pathex=[],
