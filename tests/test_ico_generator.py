@@ -169,6 +169,27 @@ class TestIcoGenerator(unittest.TestCase):
         self.api.clear_images()
         self.assertFalse(os.path.exists(second_path))
 
+    def test_version_strings_consistent(self):
+        """验证 index.html 各处版本号唯一，且与 README 标题版本号一致（防升版漏改）"""
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        with open(os.path.join(repo_root, 'index.html'), 'r', encoding='utf-8') as f:
+            html = f.read()
+        html_versions = set(re.findall(r'ICO 生成器 v(\d+(?:\.\d+)+)', html))
+        self.assertEqual(
+            len(html_versions), 1,
+            f'index.html 中版本号缺失或不唯一（标题栏/主标题/关于弹窗需一致）: {html_versions}',
+        )
+
+        with open(os.path.join(repo_root, 'README.md'), 'r', encoding='utf-8') as f:
+            readme_title = f.readline().strip()
+        match = re.search(r'v(\d+(?:\.\d+)+)', readme_title)
+        self.assertIsNotNone(match, f'README 标题缺少版本号: {readme_title!r}')
+        self.assertEqual(
+            match.group(1), html_versions.pop(),
+            'README 标题版本号与 index.html 不一致',
+        )
+
     def test_frontend_assets_referenced_by_html_exist(self):
         """验证 index.html 引用的本地静态资源真实存在且非空（防改名漏改）"""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
