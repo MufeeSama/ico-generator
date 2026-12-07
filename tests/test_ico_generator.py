@@ -1,6 +1,8 @@
+import ast
 import base64
 from io import BytesIO
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -167,16 +169,58 @@ class TestIcoGenerator(unittest.TestCase):
         self.api.clear_images()
         self.assertFalse(os.path.exists(second_path))
 
-    def test_github_pages_root_and_web_sync(self):
-        """验证根目录 GitHub Pages 静态部署文件与 web/ 目录保持一致"""
+    def test_frontend_assets_referenced_by_html_exist(self):
+        """验证 index.html 引用的本地静态资源真实存在且非空（防改名漏改）"""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for filename in ('index.html', 'app.js', 'style.css'):
-            root_file = os.path.join(repo_root, filename)
-            web_file = os.path.join(repo_root, 'web', filename)
-            self.assertTrue(os.path.isfile(root_file), f'缺少根目录 GitHub Pages 文件: {filename}')
-            self.assertTrue(os.path.isfile(web_file), f'缺少 web/ 目录文件: {filename}')
-            with open(root_file, 'r', encoding='utf-8') as f1, open(web_file, 'r', encoding='utf-8') as f2:
-                self.assertEqual(f1.read(), f2.read(), f'根目录 {filename} 与 web/{filename} 内容不一致')
+        index_path = os.path.join(repo_root, 'index.html')
+        self.assertTrue(os.path.isfile(index_path), '缺少根目录 index.html')
+
+        with open(index_path, 'r', encoding='utf-8') as f:
+            html = f.read()
+
+        refs = re.findall(r'(?:href|src)="([^"]+)"', html)
+        local_refs = [r for r in refs if not re.match(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|#)', r)]
+        self.assertTrue(local_refs, 'index.html 未引用任何本地静态资源')
+
+        for ref in local_refs:
+            clean = ref.split('?')[0].split('#')[0]
+            target = os.path.normpath(os.path.join(repo_root, clean))
+            self.assertTrue(os.path.isfile(target), f'index.html 引用的资源不存在: {ref}')
+            self.assertGreater(os.path.getsize(target), 0, f'index.html 引用的资源为空: {ref}')
+
+    def test_pyinstaller_spec_datas_match_disk(self):
+        """验证 spec 的 datas 声明在磁盘真实存在且平铺到 _MEIPASS 根，并与 main.py 入口一致"""
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec_path = os.path.join(repo_root, 'icon_generator.spec')
+        self.assertTrue(os.path.isfile(spec_path), '缺少 icon_generator.spec')
+
+        with open(spec_path, 'r', encoding='utf-8') as f:
+            spec_tree = ast.parse(f.read())
+
+        added_files = None
+        for node in ast.walk(spec_tree):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == 'added_files' for t in node.targets
+            ):
+                added_files = ast.literal_eval(node.value)
+                break
+        self.assertIsNotNone(added_files, 'spec 中未找到 added_files 定义')
+
+        sources = []
+        for src, dest in added_files:
+            self.assertTrue(os.path.exists(os.path.join(repo_root, src)), f'spec 声明的数据源不存在: {src}')
+            self.assertIn(dest, ('.', ''), f'前端资源应平铺到 _MEIPASS 根，实际目标为: {dest!r}')
+            sources.append(src)
+        self.assertIn('index.html', sources, 'spec 未打包 index.html')
+
+        with open(os.path.join(repo_root, 'main.py'), 'r', encoding='utf-8') as f:
+            main_src = f.read()
+        self.assertIn(
+            "os.path.join(base_path, 'index.html')",
+            main_src,
+            'main.py 的 html_path 未指向 _MEIPASS 根目录的 index.html',
+        )
+        self.assertNotIn("'web'", main_src, 'main.py 仍引用已删除的 web 目录')
 
 
 if __name__ == '__main__':

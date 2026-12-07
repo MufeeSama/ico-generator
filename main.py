@@ -767,7 +767,8 @@ def main():
         base_path = sys._MEIPASS
     else:
         base_path = os.path.dirname(os.path.abspath(__file__))
-    html_path = os.path.join(base_path, 'web', 'index.html')
+    # 前端文件与源码同级，同时充当 GitHub Pages 静态演示入口（单一真源）
+    html_path = os.path.join(base_path, 'index.html')
 
     window_width = 1200
     window_height = 800

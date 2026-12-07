@@ -5,9 +5,12 @@ import sys
 
 block_cipher = None
 
-# 添加 web 目录作为数据文件
+# 前端静态资源：源码位于仓库根目录，打包后平铺到 _MEIPASS 根
+# 与 main.py 的 html_path 及 GitHub Pages 根部署保持一致
 added_files = [
-    ('web', 'web'),
+    ('index.html', '.'),
+    ('style.css', '.'),
+    ('app.js', '.'),
 ]
 
 # 平台专属隐藏导入
