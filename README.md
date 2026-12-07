@@ -2,6 +2,8 @@
 
 一个简单易用的跨平台图标生成工具，支持 **ICO (Windows)** 与 **ICNS (macOS)** 双格式输出、多种预设尺寸与自定义尺寸、三种缩放模式以及批量生成与 ZIP 打包。
 
+🔗 **在线演示**：<https://mufeesama.github.io/ico-generator/> —— 无需安装，直接在浏览器内生成图标。
+
 ![ICO Generator](screenshot.png)
 
 ## 功能特性
@@ -50,23 +52,29 @@ python -m PyInstaller --clean icon_generator.spec
 - Windows 打包产物位于 `dist/ICO生成器.exe`
 - macOS 打包产物位于 `dist/ICO生成器.app`
 
+### 方法三：浏览器直接使用（无需安装）
+
+访问 [在线演示](https://mufeesama.github.io/ico-generator/)。前端会自动降级为纯浏览器模式，改用 HTML5 文件选择、Canvas 高质量缩放与客户端 ICO/ICNS 二进制构建，不依赖任何后端。
+
 ## 项目结构
 
 ```
 ico-generator/
 ├── main.py                 # Python 主程序与 pywebview API
+├── index.html              # 应用主页面（同时是 GitHub Pages 演示入口）
+├── style.css               # 样式表
+├── app.js                  # 前端交互与浏览器端二进制构建逻辑
 ├── requirements.txt        # Python 依赖
 ├── icon_generator.spec     # PyInstaller 打包配置
 ├── build.ps1               # PowerShell 打包脚本
+├── screenshot.png          # 界面截图
 ├── README.md               # 项目说明文档
 ├── AGENTS.md               # 开发者与架构指南
-├── web/                    # 前端源码目录
-│   ├── index.html          # 主页面
-│   ├── style.css           # 样式表
-│   └── app.js              # 前端交互与浏览器端二进制构建逻辑
 └── tests/                  # 自动化单元测试
     └── test_ico_generator.py
 ```
+
+> **关于前端文件的位置**：`index.html` / `style.css` / `app.js` 放在仓库根目录，是为了同时服务两个用途——桌面端由 `pywebview` 加载，在线演示由 GitHub Pages 根部署直接托管。两者共用同一份文件，**不存在副本**，请勿将其视为冗余文件删除或复制出一份 `web/` 目录。
 
 ## 许可证
 Apache License 2.0
