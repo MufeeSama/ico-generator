@@ -65,3 +65,6 @@ venv.bak/
 .cursorignore
 .cursorindexingignore
 .vscode
+
+# WorkBuddy AI workspace memory
+.workbuddy-ai/
