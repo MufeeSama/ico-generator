@@ -169,16 +169,11 @@ class TestIcoGenerator(unittest.TestCase):
         self.api.clear_images()
         self.assertFalse(os.path.exists(second_path))
 
-    def test_window_uses_native_centering(self):
-        """窗口定位必须交给 pywebview 原生居中：显式传 x/y 会被再乘一次 DPI 缩放"""
+    def test_window_positioning_is_explicit(self):
+        """窗口定位必须显式传 screen：自算 x/y 与 CenterScreen 都会失效"""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(repo_root, 'main.py'), 'r', encoding='utf-8') as f:
             src = f.read()
-
-        self.assertNotIn(
-            'get_center_position', src,
-            '不应恢复自算居中函数：pywebview 会把 x/y 当作逻辑像素再乘 DPI 缩放，导致窗口偏移',
-        )
 
         create_call = None
         for node in ast.walk(ast.parse(src)):
@@ -194,11 +189,19 @@ class TestIcoGenerator(unittest.TestCase):
         for axis in ('x', 'y'):
             self.assertNotIn(
                 axis, keywords,
-                f'create_window 不应显式传 {axis}：会与 pywebview 内部的 DPI 缩放重复叠加',
+                f'create_window 不应显式传 {axis}：pywebview 会当作逻辑像素再乘一次 DPI 缩放',
             )
+        self.assertIn(
+            None, keywords,
+            'create_window 应通过 **placement 传入 screen，否则窗口会落到 WinForms 级联默认位置',
+        )
+        self.assertRegex(
+            src, r"placement\s*=\s*\{\s*'screen'\s*:\s*screens\[0\]",
+            '缺少显式 screen 定位：StartPosition.CenterScreen 在句柄已创建后不生效',
+        )
 
     def test_version_strings_consistent(self):
-        """验证 index.html 各处版本号唯一，且与 README 标题版本号一致（防升版漏改）"""
+        """验证版本号在 index.html / README / Windows 版本资源三处一致（防升版漏改）"""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
         with open(os.path.join(repo_root, 'index.html'), 'r', encoding='utf-8') as f:
@@ -208,15 +211,27 @@ class TestIcoGenerator(unittest.TestCase):
             len(html_versions), 1,
             f'index.html 中版本号缺失或不唯一（标题栏/主标题/关于弹窗需一致）: {html_versions}',
         )
+        version = html_versions.pop()
 
         with open(os.path.join(repo_root, 'README.md'), 'r', encoding='utf-8') as f:
             readme_title = f.readline().strip()
         match = re.search(r'v(\d+(?:\.\d+)+)', readme_title)
         self.assertIsNotNone(match, f'README 标题缺少版本号: {readme_title!r}')
+        self.assertEqual(match.group(1), version, 'README 标题版本号与 index.html 不一致')
+
+        with open(os.path.join(repo_root, 'file_version_info.txt'), 'r', encoding='utf-8') as f:
+            vinfo = f.read()
+
+        filevers = re.search(r'filevers=\((\d+),\s*(\d+),\s*(\d+)', vinfo)
+        self.assertIsNotNone(filevers, 'file_version_info.txt 缺少 filevers 元组')
         self.assertEqual(
-            match.group(1), html_versions.pop(),
-            'README 标题版本号与 index.html 不一致',
+            '.'.join(filevers.groups()), version,
+            'file_version_info.txt 的 filevers 与 index.html 不一致（Windows 属性页会显示错误版本）',
         )
+        for field in ('FileVersion', 'ProductVersion'):
+            field_match = re.search(rf"StringStruct\('{field}',\s*'([^']+)'\)", vinfo)
+            self.assertIsNotNone(field_match, f'file_version_info.txt 缺少 {field} 字段')
+            self.assertEqual(field_match.group(1), version, f'{field} 与 index.html 不一致')
 
     def test_frontend_assets_referenced_by_html_exist(self):
         """验证 index.html 引用的本地静态资源真实存在且非空（防改名漏改）"""
@@ -270,6 +285,26 @@ class TestIcoGenerator(unittest.TestCase):
             'main.py 的 html_path 未指向 _MEIPASS 根目录的 index.html',
         )
         self.assertNotIn("'web'", main_src, 'main.py 仍引用已删除的 web 目录')
+
+        # exe 名必须与版本资源里的 OriginalFilename 一致，否则属性页会显示
+        # 一个用户根本没下载过的文件名
+        exe_name = None
+        for node in ast.walk(spec_tree):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == 'exe_name' for t in node.targets
+            ):
+                exe_name = ast.literal_eval(node.value)
+                break
+        self.assertIsNotNone(exe_name, 'spec 中未找到 exe_name 定义')
+
+        with open(os.path.join(repo_root, 'file_version_info.txt'), 'r', encoding='utf-8') as f:
+            vinfo = f.read()
+        original = re.search(r"StringStruct\('OriginalFilename',\s*'([^']+)'\)", vinfo)
+        self.assertIsNotNone(original, 'file_version_info.txt 缺少 OriginalFilename 字段')
+        self.assertEqual(
+            original.group(1), f'{exe_name}.exe',
+            '版本资源的 OriginalFilename 与 spec 的 exe_name 不一致',
+        )
 
 
 if __name__ == '__main__':

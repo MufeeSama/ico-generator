@@ -1,4 +1,4 @@
-# ICO 生成器 v2.1.1
+# ICO 生成器 v2.1.2
 
 一个简单易用的跨平台图标生成工具，支持 **ICO (Windows)** 与 **ICNS (macOS)** 双格式输出、多种预设尺寸与自定义尺寸、三种缩放模式以及批量生成与 ZIP 打包。
 
@@ -49,8 +49,8 @@ pip install pyinstaller
 python -m PyInstaller --clean icon_generator.spec
 ```
 
-- Windows 打包产物位于 `dist/ICO生成器.exe`
-- macOS 打包产物位于 `dist/ICO生成器.app`
+- Windows 打包产物位于 `dist/ICO.exe`
+- macOS 打包产物位于 `dist/ICO.app`
 
 ### 方法三：浏览器直接使用（无需安装）
 

@@ -155,7 +155,7 @@ a.binaries = [b for b in a.binaries if not any(excl in b[0] for excl in binaries
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-exe_name = 'ICO生成器'
+exe_name = 'ICO'
 
 # 检查是否有图标文件
 icon_path = None
@@ -186,6 +186,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon_path,
+    version='file_version_info.txt',
 )
 
 # macOS: 单文件 EXE 已包含 binaries 与 datas，BUNDLE 仅需包裹 exe 避免重复打包
