@@ -10,7 +10,7 @@ import sys
 import tempfile
 import traceback
 import zipfile
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import webview
@@ -18,10 +18,15 @@ except ImportError:
     webview = None
 
 
-VALID_IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.ico')
+VALID_IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.ico')
 ICNS_SUPPORTED_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 MIN_ICON_SIZE = 1
 MAX_ICON_SIZE = 1024
+WINDOWS_RESERVED_NAMES = frozenset({
+    'CON', 'PRN', 'AUX', 'NUL',
+    *(f'COM{i}' for i in range(1, 10)),
+    *(f'LPT{i}' for i in range(1, 10)),
+})
 
 
 class Api:
@@ -61,6 +66,10 @@ class Api:
             return {'success': True}
         return {'success': False, 'message': '窗口未初始化'}
 
+    def _ensure_dirs(self):
+        """确保临时目录与上传目录存在"""
+        os.makedirs(self.upload_dir, exist_ok=True)
+
     def _cleanup_on_exit(self):
         """程序退出时自动清理临时文件"""
         try:
@@ -71,7 +80,7 @@ class Api:
 
     @staticmethod
     def _sanitize_filename(name, default_name='icon.ico'):
-        """净化文件名，防止路径遍历攻击与非法字符"""
+        """净化文件名，防止路径遍历攻击、非法字符及 Windows 保留设备名"""
         if not name or not isinstance(name, str):
             return default_name
         # 统一分隔符并提取基名
@@ -80,6 +89,9 @@ class Api:
         cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', normalized).strip(' .')
         if not cleaned or cleaned in ('.', '..'):
             return default_name
+        stem, ext = os.path.splitext(cleaned)
+        if stem.upper() in WINDOWS_RESERVED_NAMES:
+            cleaned = f'_{stem}{ext}'
         return cleaned
 
     @staticmethod
@@ -164,9 +176,11 @@ class Api:
         """接收前端拖放或文件选择器读取的 base64 图片并同步到后端"""
         if not items:
             return {'success': False, 'message': '未提供图片数据'}
+        self._ensure_dirs()
         used_names = {os.path.basename(img['path']).lower() for img in self.uploaded_images}
         added = []
         for item in items:
+            save_path = None
             try:
                 raw_name = item.get('name') or 'image.png'
                 preview = item.get('preview') or item.get('base64') or ''
@@ -183,23 +197,37 @@ class Api:
                 img_info = self._process_image(save_path, len(self.uploaded_images) + len(added), display_name=raw_name)
                 if img_info:
                     added.append(img_info)
+                elif save_path and os.path.exists(save_path):
+                    os.remove(save_path)
             except Exception as e:
-                print(f"同步图片失败: {item.get('name')}, 错误: {e}")
+                if save_path and os.path.exists(save_path):
+                    try:
+                        os.remove(save_path)
+                    except OSError:
+                        pass
+                print(f"同步图片失败: {item.get('name')}, 错误: {e}", file=sys.stderr)
         self.uploaded_images.extend(added)
-        return {'success': True, 'images': added, 'total': len(self.uploaded_images)}
+        return {'success': len(added) > 0, 'images': added, 'total': len(self.uploaded_images)}
 
     def _process_image(self, path, img_id=None, display_name=None):
-        """处理图片文件，返回图片信息与缩略图"""
+        """处理图片文件，返回图片信息与缩略图（自动应用 EXIF 旋转并兼容 CMYK 等色彩空间）"""
         if img_id is None:
             img_id = len(self.uploaded_images)
         try:
             with Image.open(path) as img:
-                thumb = img.copy()
-                thumb.thumbnail((100, 100), Image.Resampling.LANCZOS)
-                buffered = BytesIO()
-                thumb.save(buffered, format='PNG')
-                thumb.close()
-                img_str = base64.b64encode(buffered.getvalue()).decode('ascii')
+                transposed = ImageOps.exif_transpose(img)
+                thumb = transposed.copy() if transposed is img else transposed
+                try:
+                    if thumb.mode not in ('RGB', 'RGBA'):
+                        converted = thumb.convert('RGBA')
+                        thumb.close()
+                        thumb = converted
+                    thumb.thumbnail((100, 100), Image.Resampling.LANCZOS)
+                    buffered = BytesIO()
+                    thumb.save(buffered, format='PNG')
+                    img_str = base64.b64encode(buffered.getvalue()).decode('ascii')
+                finally:
+                    thumb.close()
 
                 raw_name = display_name if display_name else os.path.basename(path)
                 return {
@@ -209,11 +237,25 @@ class Api:
                     'preview': f'data:image/png;base64,{img_str}'
                 }
         except Exception as e:
-            print(f'处理图片失败: {path}, 错误: {e}')
+            print(f'处理图片失败: {path}, 错误: {e}', file=sys.stderr)
             return None
 
+    def _remove_temp_upload_file(self, path):
+        """如果文件位于临时上传目录内，则将其从磁盘移除"""
+        if not path:
+            return
+        try:
+            upload_abs = os.path.abspath(self.upload_dir)
+            target_abs = os.path.abspath(path)
+            if os.path.commonpath([upload_abs, target_abs]) == upload_abs and os.path.isfile(target_abs):
+                os.remove(target_abs)
+        except Exception:
+            pass
+
     def clear_images(self):
-        """清除所有已添加的图片"""
+        """清除所有已添加的图片及对应的临时上传文件"""
+        for img in self.uploaded_images:
+            self._remove_temp_upload_file(img.get('path'))
         self.uploaded_images = []
         return {'success': True, 'total': 0}
 
@@ -228,7 +270,8 @@ class Api:
         except (ValueError, TypeError):
             return {'success': False, 'message': '索引无效'}
         if 0 <= idx < len(self.uploaded_images):
-            self.uploaded_images.pop(idx)
+            removed = self.uploaded_images.pop(idx)
+            self._remove_temp_upload_file(removed.get('path'))
             for i, img in enumerate(self.uploaded_images):
                 img['id'] = i
             return {'success': True, 'total': len(self.uploaded_images)}
@@ -367,13 +410,17 @@ class Api:
 
     @staticmethod
     def _resize_image(img, size, resize_mode, color_mode):
-        """根据缩放模式和颜色模式调整图像尺寸（RGB 模式下自动在白色背景上合成透明度）"""
-        if img.mode != 'RGBA':
-            src = img.convert('RGBA')
+        """根据缩放模式和颜色模式调整图像尺寸（自动处理 EXIF 方向并在 RGB 模式下合成白色背景）"""
+        oriented = ImageOps.exif_transpose(img)
+        oriented_is_new = oriented is not img
+        if oriented.mode != 'RGBA':
+            src = oriented.convert('RGBA')
+            if oriented_is_new:
+                oriented.close()
             should_close_src = True
         else:
-            src = img
-            should_close_src = False
+            src = oriented
+            should_close_src = oriented_is_new
 
         try:
             if resize_mode == 'stretch':
@@ -412,6 +459,7 @@ class Api:
             return {'success': False, 'message': '请先添加图片'}
 
         try:
+            self._ensure_dirs()
             size_list = self._parse_sizes(sizes)
             if not size_list:
                 return {'success': False, 'message': f'请选择至少一个有效尺寸（{MIN_ICON_SIZE}~{MAX_ICON_SIZE}px）'}
@@ -447,7 +495,8 @@ class Api:
 
             return {'success': True, 'files': results}
         except Exception as e:
-            return {'success': False, 'message': f'生成失败: {str(e)}\n{traceback.format_exc()}'}
+            print(f'生成 ICO 失败: {e}\n{traceback.format_exc()}', file=sys.stderr)
+            return {'success': False, 'message': f'生成失败: {str(e)}'}
 
     def save_ico_from_base64(self, files):
         """从 base64 数据保存图标文件到用户选择的文件夹"""
@@ -520,10 +569,18 @@ class Api:
             return {'success': False, 'message': f'保存失败: {str(e)}'}
 
     def package_zip(self, ico_files, save_path=None):
-        """打包图标文件为 ZIP，可选保存到指定目录"""
+        """打包图标文件为 ZIP，可选保存到指定目录或指定 ZIP 文件路径"""
         try:
+            self._ensure_dirs()
             if save_path:
-                zip_path = self._safe_join(save_path, 'icons.zip')
+                if os.path.isdir(save_path):
+                    zip_path = self._safe_join(save_path, 'icons.zip')
+                else:
+                    parent_dir = os.path.dirname(os.path.abspath(save_path)) or self.temp_dir
+                    base_name = os.path.basename(save_path)
+                    if not base_name.lower().endswith('.zip'):
+                        base_name += '.zip'
+                    zip_path = self._safe_join(parent_dir, base_name)
             else:
                 zip_path = self._safe_join(self.temp_dir, 'icons.zip')
 
@@ -616,6 +673,7 @@ class Api:
             return {'success': False, 'message': '请先添加图片'}
 
         try:
+            self._ensure_dirs()
             size_list = self._parse_sizes(sizes, valid_set=set(ICNS_SUPPORTED_SIZES))
             if not size_list:
                 return {'success': False, 'message': 'ICNS 格式仅支持 16, 32, 64, 128, 256, 512, 1024 尺寸'}
@@ -651,7 +709,8 @@ class Api:
 
             return {'success': True, 'files': results}
         except Exception as e:
-            return {'success': False, 'message': f'生成失败: {str(e)}\n{traceback.format_exc()}'}
+            print(f'生成 ICNS 失败: {e}\n{traceback.format_exc()}', file=sys.stderr)
+            return {'success': False, 'message': f'生成失败: {str(e)}'}
 
 
 def get_center_position(width, height):
@@ -724,7 +783,7 @@ def main():
         y=y,
         resizable=False,
         frameless=True,
-        easy_drag=True
+        easy_drag=False
     )
     api.set_window(window)
 

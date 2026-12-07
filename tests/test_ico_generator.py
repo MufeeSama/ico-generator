@@ -1,0 +1,172 @@
+import base64
+from io import BytesIO
+import os
+import shutil
+import struct
+import tempfile
+import unittest
+import zipfile
+from PIL import Image
+
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from main import Api
+
+
+class TestIcoGenerator(unittest.TestCase):
+    def setUp(self):
+        self.api = Api()
+        self.test_dir = tempfile.mkdtemp(prefix='ico_test_')
+
+    def tearDown(self):
+        self.api.cleanup()
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _create_sample_png_b64(self, width=120, height=80, color=(255, 0, 0, 128)):
+        img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+        # Draw a solid inner box with given color while leaving border transparent
+        inner = Image.new('RGBA', (width // 2, height // 2), color)
+        img.paste(inner, (width // 4, height // 4))
+        buf = BytesIO()
+        img.save(buf, format='PNG')
+        return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+
+    def test_sanitize_and_path_traversal(self):
+        """验证文件名净化、路径遍历防护及 Windows 保留设备名转义（#4）"""
+        self.assertEqual(self.api._sanitize_filename('../../etc/passwd'), 'passwd')
+        self.assertEqual(self.api._sanitize_filename('..\\..\\evil?.ico'), 'evil_.ico')
+        self.assertEqual(self.api._sanitize_filename('...'), 'icon.ico')
+        self.assertEqual(self.api._sanitize_filename('CON.ico'), '_CON.ico')
+        self.assertEqual(self.api._sanitize_filename('nul.png'), '_nul.png')
+        self.assertEqual(self.api._sanitize_filename('com1'), '_com1')
+        dst = self.api._safe_join(self.test_dir, '../../outside.ico')
+        self.assertTrue(dst.startswith(os.path.abspath(self.test_dir)))
+
+    def test_duplicate_filename_deduplication(self):
+        """验证同名图片批量导入与生成时自动去重防覆盖（#11）"""
+        b64 = self._create_sample_png_b64()
+        res = self.api.add_base64_images([
+            {'name': 'logo.png', 'preview': b64},
+            {'name': 'logo.jpg', 'preview': b64},
+            {'name': 'sub/logo.png', 'preview': b64},
+        ])
+        self.assertTrue(res['success'])
+        self.assertEqual(res['total'], 3)
+
+        ico_res = self.api.generate_ico([16, 32], color_mode='rgba', resize_mode='cover')
+        self.assertTrue(ico_res['success'])
+        names = [f['name'] for f in ico_res['files']]
+        self.assertEqual(names, ['logo.ico', 'logo_1.ico', 'logo_2.ico'])
+
+    def test_ico_32bit_and_24bit_headers_and_png_stream(self):
+        """验证 32位/24位 ICO 目录头位深度、BMP/PNG 流混合封装及 AND 掩码（#6, #10, #14）"""
+        b64 = self._create_sample_png_b64()
+        self.api.add_base64_images([{'name': 'test.png', 'preview': b64}])
+
+        # 1. 测试 24位 RGB 模式（含 16, 32, 256, 512）
+        res_24 = self.api.generate_ico([16, 32, 256, 512], color_mode='rgb', resize_mode='fit')
+        self.assertTrue(res_24['success'])
+        ico_path = res_24['files'][0]['path']
+
+        with open(ico_path, 'rb') as fp:
+            data = fp.read()
+
+        reserved, ico_type, count = struct.unpack_from('<HHH', data, 0)
+        self.assertEqual((reserved, ico_type, count), (0, 1, 4))
+
+        # 尺寸按降序排列: 512, 256, 32, 16
+        expected_sizes = [512, 256, 32, 16]
+        for idx, sz in enumerate(expected_sizes):
+            entry_offset = 6 + idx * 16
+            w, h, colors, resv, planes, bpp, dsize, doffset = struct.unpack_from('<BBBBHHII', data, entry_offset)
+            self.assertEqual(w, 0 if sz >= 256 else sz)
+            self.assertEqual(h, 0 if sz >= 256 else sz)
+            self.assertEqual(bpp, 24)
+            chunk = data[doffset:doffset + dsize]
+            if sz > 256:
+                # >256px 应为 PNG 流
+                self.assertTrue(chunk.startswith(b'\x89PNG\r\n\x1a\n'))
+            else:
+                # <=256px 应为 BITMAPINFOHEADER (40字节)
+                bi_size, bi_w, bi_h, bi_planes, bi_bitcount = struct.unpack_from('<IiiHH', chunk, 0)
+                self.assertEqual(bi_size, 40)
+                self.assertEqual(bi_w, sz)
+                self.assertEqual(bi_h, sz * 2)
+                self.assertEqual(bi_bitcount, 24)
+
+    def test_rgb_mode_white_background_compositing(self):
+        """验证 24位 RGB 模式及 fit 留白边模式下透明区域合成为白色而非纯黑（#7）"""
+        img = Image.new('RGBA', (64, 32), (0, 0, 0, 0))
+        resized = self.api._resize_image(img, 32, 'fit', 'rgb')
+        self.assertEqual(resized.mode, 'RGB')
+        # 透明像素应被合成为纯白色 (255, 255, 255)
+        self.assertEqual(resized.getpixel((0, 0)), (255, 255, 255))
+        resized.close()
+        img.close()
+
+    def test_icns_generation_and_size_filtering(self):
+        """验证 ICNS 生成、非法尺寸过滤及准确返回有效尺寸列表（#8, #9）"""
+        b64 = self._create_sample_png_b64()
+        self.api.add_base64_images([{'name': 'mac_icon.png', 'preview': b64}])
+
+        # 传入包含非标准尺寸 (24, 48) 及越界尺寸 (-10, 9999) 的列表
+        res = self.api.generate_icns([16, 24, 32, 48, 256, -10, 9999], color_mode='rgba', resize_mode='cover')
+        self.assertTrue(res['success'])
+        file_info = res['files'][0]
+        self.assertEqual(file_info['sizes'], [256, 32, 16])
+
+        with open(file_info['path'], 'rb') as fp:
+            icns_bytes = fp.read()
+        self.assertEqual(icns_bytes[:4], b'icns')
+        total_len = struct.unpack('>I', icns_bytes[4:8])[0]
+        self.assertEqual(total_len, len(icns_bytes))
+
+    def test_package_zip_with_unicode_names(self):
+        """验证中文文件名图标生成与 ZIP 打包（#5）"""
+        b64 = self._create_sample_png_b64()
+        self.api.add_base64_images([
+            {'name': '测试图标.png', 'preview': b64},
+            {'name': '测试图标.jpg', 'preview': b64},
+        ])
+        ico_res = self.api.generate_ico([16, 32])
+        self.assertTrue(ico_res['success'])
+
+        zip_res = self.api.package_zip(ico_res['files'], self.test_dir)
+        self.assertTrue(zip_res['success'])
+        with zipfile.ZipFile(zip_res['path'], 'r') as zf:
+            self.assertEqual(sorted(zf.namelist()), ['测试图标.ico', '测试图标_1.ico'])
+
+    def test_cmyk_image_and_temp_upload_cleanup(self):
+        """验证 CMYK 模式 JPEG 图像导入缩略图转换及移除/清空时自动删除磁盘临时文件"""
+        cmyk_img = Image.new('CMYK', (64, 64), (0, 255, 255, 0))
+        buf = BytesIO()
+        cmyk_img.save(buf, format='JPEG')
+        cmyk_img.close()
+        b64_jpeg = 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+
+        # 即使先调用了 cleanup()，后续操作也应自动重建临时目录
+        self.api.cleanup()
+        add_res = self.api.add_base64_images([
+            {'name': 'cmyk_one.jpg', 'preview': b64_jpeg},
+            {'name': 'cmyk_two.jpg', 'preview': b64_jpeg},
+        ])
+        self.assertTrue(add_res['success'])
+        self.assertEqual(add_res['total'], 2)
+        first_path = add_res['images'][0]['path']
+        second_path = add_res['images'][1]['path']
+        self.assertTrue(os.path.isfile(first_path))
+        self.assertTrue(os.path.isfile(second_path))
+
+        # 移除第一张图片应同步清理其临时上传文件
+        rm_res = self.api.remove_image(0)
+        self.assertTrue(rm_res['success'])
+        self.assertFalse(os.path.exists(first_path))
+        self.assertTrue(os.path.isfile(second_path))
+
+        # 清空所有图片应清理剩余临时上传文件
+        self.api.clear_images()
+        self.assertFalse(os.path.exists(second_path))
+
+
+if __name__ == '__main__':
+    unittest.main()

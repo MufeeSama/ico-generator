@@ -16,6 +16,11 @@ const icons = {
 const ICNS_VALID_SIZES = [16, 32, 64, 128, 256, 512, 1024];
 const MIN_ICON_SIZE = 1;
 const MAX_ICON_SIZE = 1024;
+const WINDOWS_RESERVED_NAMES = new Set([
+    'CON', 'PRN', 'AUX', 'NUL',
+    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
+]);
 
 // Precompute CRC32 lookup table once at module load
 const CRC32_TABLE = (() => {
@@ -82,8 +87,16 @@ function escapeHtml(str) {
 function sanitizeStem(filename) {
     const base = String(filename || 'icon').replace(/\\/g, '/').split('/').pop();
     const withoutExt = base.replace(/\.[^/.]+$/, '');
-    const cleaned = withoutExt.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
-    return cleaned || 'icon';
+    const cleaned = withoutExt.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+    if (!cleaned) return 'icon';
+    return WINDOWS_RESERVED_NAMES.has(cleaned.toUpperCase()) ? `_${cleaned}` : cleaned;
+}
+
+function invalidateGeneratedFiles() {
+    if (generatedFiles.length > 0) {
+        generatedFiles = [];
+        updateUI();
+    }
 }
 
 function getUniqueFilename(stem, ext, usedNames) {
@@ -279,18 +292,28 @@ function bindEvents() {
         document.querySelectorAll('.size-checkbox input:not(:disabled)').forEach(cb => {
             cb.checked = true;
         });
+        invalidateGeneratedFiles();
     });
     btnDeselectAll.addEventListener('click', () => {
         document.querySelectorAll('.size-checkbox input:not(:disabled)').forEach(cb => {
             cb.checked = false;
         });
+        invalidateGeneratedFiles();
     });
+
+    document.querySelectorAll('.size-checkbox input').forEach(cb => {
+        cb.addEventListener('change', invalidateGeneratedFiles);
+    });
+    customSizes.addEventListener('input', invalidateGeneratedFiles);
+    colorMode.addEventListener('change', invalidateGeneratedFiles);
+    resizeMode.addEventListener('change', invalidateGeneratedFiles);
 
     // Generate icon
     btnGenerateIco.addEventListener('click', generateIco);
 
     // Format change
     outputFormat.addEventListener('change', () => {
+        invalidateGeneratedFiles();
         syncSizeCheckboxesForFormat();
         updateGenerateButtonText();
     });
@@ -351,6 +374,7 @@ function bindEvents() {
 // Add images to preview
 function addImagesToPreview(images) {
     uploadedImages = uploadedImages.concat(images);
+    generatedFiles = [];
     updateImagePreview();
     updateUI();
 }
@@ -404,6 +428,7 @@ imagePreviewList.addEventListener('click', async (e) => {
 
         if (!isNaN(index) && index >= 0 && index < uploadedImages.length) {
             uploadedImages.splice(index, 1);
+            generatedFiles = [];
             if (hasPywebviewApi() && typeof window.pywebview.api.remove_image === 'function') {
                 try {
                     await window.pywebview.api.remove_image(index);
@@ -885,11 +910,13 @@ async function generateIco() {
 
         // Try Python backend (Pillow LANCZOS) first when running inside pywebview
         if (hasPywebviewApi()) {
-            const apiMethod = format === 'icns'
-                ? window.pywebview.api.generate_icns
-                : window.pywebview.api.generate_ico;
-            if (typeof apiMethod === 'function') {
-                const res = await apiMethod(sizes, colorMode.value, resizeMode.value);
+            const canCallBackend = format === 'icns'
+                ? typeof window.pywebview.api.generate_icns === 'function'
+                : typeof window.pywebview.api.generate_ico === 'function';
+            if (canCallBackend) {
+                const res = format === 'icns'
+                    ? await window.pywebview.api.generate_icns(sizes, colorMode.value, resizeMode.value)
+                    : await window.pywebview.api.generate_ico(sizes, colorMode.value, resizeMode.value);
                 if (res && res.success && Array.isArray(res.files) && res.files.length > 0) {
                     iconFiles = res.files.map(f => ({
                         name: f.name,

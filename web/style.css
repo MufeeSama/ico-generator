@@ -178,6 +178,7 @@ body {
     gap: var(--spacing-sm);
     padding-left: var(--spacing-md);
     cursor: move;
+    -webkit-app-region: drag;
 }
 
 .titlebar-icon {
@@ -194,6 +195,7 @@ body {
     display: flex;
     align-items: center;
     height: 100%;
+    -webkit-app-region: no-drag;
 }
 
 .titlebar-btn {
