@@ -4,6 +4,8 @@
 
 🔗 **在线演示**：<https://mufeesama.github.io/ico-generator/> —— 无需安装，直接在浏览器内生成图标。
 
+🇨🇳 **国内镜像（魔搭创空间）**：<https://mufeesama-ico-generator.ms.show/>
+
 ![ICO Generator](screenshot.png)
 
 ## 功能特性
